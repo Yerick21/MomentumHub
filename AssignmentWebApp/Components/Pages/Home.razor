@@ -1,0 +1,509 @@
+@page "/"
+@using AssignmentWebApp.Components.Layout
+@using AssignmentWebApp.Models
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.AspNetCore.Components.Forms
+@using System.Net.Http.Json
+@using System.Linq
+@using System.ComponentModel.DataAnnotations
+@layout MainLayout
+@inject HttpClient Http
+
+<div class="page-shell content-dashboard">
+    <section class="page-heading">
+        <p class="eyebrow">Content Creation</p>
+        <div>
+            <h1>Creator HQ with AI teammates</h1>
+            <p class="subhead">Pick a persona, drop the brief, and let the workspace organize ideas, scripts, and edit plans.</p>
+        </div>
+    </section>
+
+    <section class="panel-grid">
+        @foreach (var block in DashboardBlocks)
+        {
+            <article class="panel-card">
+                <div class="panel-top">
+                    <span class="pill">@block.Stage</span>
+                    <span class="micro">@block.Status</span>
+                </div>
+                <h3>@block.Title</h3>
+                <p>@block.NextAction</p>
+            </article>
+        }
+    </section>
+
+    <section class="persona-row">
+        <header>
+            <div>
+                <h2>Creative teammates</h2>
+                <p class="subhead">Each persona brings a different POV to the brainstorm.</p>
+            </div>
+            <div class="mode-toggle">
+                @foreach (var mode in ModeOptions)
+                {
+                    <button class="chip @(mode.Value == SelectedMode ? "active" : string.Empty)" @onclick="() => SetMode(mode.Value)">@mode.Label</button>
+                }
+            </div>
+        </header>
+        <div class="persona-chips">
+            @foreach (var persona in Personas)
+            {
+                var active = persona.Id == SelectedPersonaId;
+                <button class="persona-chip @(active ? "active" : string.Empty)" data-persona="@persona.Id" @onclick="() => SelectPersona(persona.Id)">
+                    <div class="persona-avatar">@GetInitial(persona.Name)</div>
+                    <div class="persona-details">
+                        <strong>@persona.Name</strong>
+                        <p>@persona.Tagline</p>
+                        <span class="micro subtle">@persona.Focus</span>
+                    </div>
+                </button>
+            }
+        </div>
+    </section>
+
+    <section class="workspace-grid">
+        <article class="assistant-panel">
+            <header>
+                <div>
+                    <p class="micro">AI co-worker</p>
+                    <h3>@CurrentPersonaName</h3>
+                </div>
+                <span class="micro">@ModeLabel</span>
+            </header>
+            <div class="assistant-log">
+                @if (Messages.Count == 0)
+                {
+                    <p class="placeholder">Share the goal (platform, vibe, deadline) and your teammate will spin up hooks, outlines, tasks, and asset lists.</p>
+                }
+                else
+                {
+                    @foreach (var message in Messages)
+                    {
+                        <div class="assistant-message @message.Role">
+                            <p class="micro">@message.Author</p>
+                            <p>@message.Content</p>
+                        </div>
+                    }
+                }
+            </div>
+            <form class="assistant-input" @onsubmit="HandleSubmitAsync" @onsubmit:preventDefault>
+                <textarea placeholder="e.g., Need a 3-minute sponsor-ready desk setup video for TikTok this weekend" @bind="Prompt"></textarea>
+                <button class="primary" type="submit" disabled="@IsSending">
+                    @(IsSending ? "Thinking..." : "Co-create")
+                </button>
+            </form>
+        </article>
+
+        <article class="idea-board">
+            <header>
+                <div>
+                    <h2>Idea backlog</h2>
+                    <p class="subhead">Newest ideas sync straight from the AI conversation.</p>
+                </div>
+                <button type="button" class="ghost-button" @onclick="ToggleIdeaForm">@(IsIdeaFormOpen ? "Close composer" : "Add idea")</button>
+            </header>
+
+            @if (!IsIdeaFormOpen)
+            {
+                <p class="micro idea-count">@IdeaSummary</p>
+            }
+
+            @if (IsIdeaFormOpen)
+            {
+                <EditForm Model="NewIdea" OnValidSubmit="SubmitIdeaAsync" OnInvalidSubmit="HandleIdeaInvalid" class="idea-form" FormName="idea-composer">
+                    <DataAnnotationsValidator />
+                    <ValidationSummary />
+                    <div class="idea-form-fields">
+                        <label>
+                            <span>Title</span>
+                            <InputText @bind-Value="NewIdea.Title" placeholder="Working title" />
+                            <ValidationMessage For="() => NewIdea.Title" />
+                        </label>
+                        <label>
+                            <span>Channel</span>
+                            <InputText @bind-Value="NewIdea.Channel" placeholder="YouTube / TikTok" />
+                        </label>
+                        <label>
+                            <span>Stage</span>
+                            <InputText @bind-Value="NewIdea.Stage" placeholder="Brainstorm" />
+                        </label>
+                        <label class="full">
+                            <span>Summary</span>
+                            <InputTextArea @bind-Value="NewIdea.Summary" placeholder="Hook, angle, or reminder" rows="3" />
+                        </label>
+                    </div>
+                    <div class="form-actions">
+                        <button type="submit" class="primary" disabled="@IsIdeaSubmitting">@(IsIdeaSubmitting ? "Saving" : "Save idea")</button>
+                        @if (!string.IsNullOrEmpty(IdeaFormStatus))
+                        {
+                            <p class="micro status">@IdeaFormStatus</p>
+                        }
+                    </div>
+                </EditForm>
+            }
+
+            <ul>
+                @if (Ideas.Count == 0)
+                {
+                    <li class="empty">No ideas yet. Use the assistant to seed your backlog.</li>
+                }
+                else
+                {
+                    @foreach (var idea in Ideas)
+                    {
+                        var isNew = LatestIdeaIds.Contains(idea.Id);
+                        <li class="idea-card @(isNew ? "new" : string.Empty)">
+                            <div>
+                                <p class="idea-title">@idea.Title</p>
+                                <p class="idea-meta">@idea.Channel • @idea.Stage • @DescribeAge(idea.CreatedAt)</p>
+                                @if (!string.IsNullOrWhiteSpace(idea.Summary))
+                                {
+                                    <p class="idea-summary">@idea.Summary</p>
+                                }
+                            </div>
+                            <div class="idea-tags">
+                                @if (!string.IsNullOrWhiteSpace(idea.PersonaOrigin))
+                                {
+                                    <span class="pill">@idea.PersonaOrigin</span>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(idea.EnergyLevel))
+                                {
+                                    <span class="pill subtle">@idea.EnergyLevel</span>
+                                }
+                            </div>
+                        </li>
+                    }
+                }
+            </ul>
+        </article>
+
+        <article class="task-board">
+            <header>
+                <div>
+                    <h2>Production plan</h2>
+                    <p class="subhead">Auto-inserted tasks land here so nothing slips.</p>
+                </div>
+                <span class="micro">@TaskSummary</span>
+            </header>
+
+            <ul>
+                @if (Tasks.Count == 0)
+                {
+                    <li class="empty">No tasks yet. Ask the assistant for scripts, shot lists, or edit plans.</li>
+                }
+                else
+                {
+                    @foreach (var task in Tasks)
+                    {
+                        <li>
+                            <div>
+                                <p class="idea-title">@task.Type</p>
+                                <p class="idea-meta">Linked idea #@task.IdeaId • @task.Status</p>
+                                @if (!string.IsNullOrWhiteSpace(task.Summary))
+                                {
+                                    <p class="idea-summary">@task.Summary</p>
+                                }
+                            </div>
+                            <span class="micro">@(task.Due.HasValue ? task.Due.Value.ToString("MMM d") : "Flexible")</span>
+                        </li>
+                    }
+                }
+            </ul>
+        </article>
+    </section>
+</div>
+
+@code {
+    private List<PersonaProfile> Personas { get; set; } = new();
+    private List<IdeaSummaryDto> Ideas { get; set; } = new();
+    private List<ProductionTaskDto> Tasks { get; set; } = new();
+    private List<ChatMessage> Messages { get; } = new();
+    private HashSet<int> LatestIdeaIds { get; } = new();
+    private string? SelectedPersonaId;
+    private string SelectedMode { get; set; } = "brainstorm";
+    private string Prompt { get; set; } = string.Empty;
+    private bool IsSending { get; set; }
+    private bool _initialized;
+    private bool IsIdeaFormOpen;
+    private IdeaComposerModel NewIdea { get; set; } = new();
+    private bool IsIdeaSubmitting;
+    private string IdeaFormStatus = string.Empty;
+
+    private static readonly (string Value, string Label)[] ModeOptions =
+    [
+        ("brainstorm", "Brainstorm"),
+        ("outline", "Outline"),
+        ("debate", "Persona Debate")
+    ];
+
+    private IEnumerable<DashboardBlock> DashboardBlocks => BuildDashboard();
+
+    private string CurrentPersonaName => Personas.FirstOrDefault(p => p.Id == SelectedPersonaId)?.Name ?? "Content teammate";
+
+    private string ModeLabel => ModeOptions.FirstOrDefault(m => m.Value == SelectedMode).Label ?? "Brainstorm";
+
+    private string IdeaSummary => Ideas.Count switch
+    {
+        0 => "Empty state",
+        1 => "1 idea in play",
+        _ => $"{Ideas.Count} ideas captured"
+    };
+
+    private string TaskSummary => Tasks.Count switch
+    {
+        0 => "0 active tasks",
+        1 => "1 task queued",
+        _ => $"{Tasks.Count} tasks queued"
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadPersonasAsync();
+        await RefreshListsAsync();
+        IsIdeaFormOpen = false;
+        _initialized = true;
+    }
+
+    private async Task LoadPersonasAsync()
+    {
+        try
+        {
+            var response = await Http.GetFromJsonAsync<IReadOnlyList<PersonaProfile>>("/api/personas");
+            if (response is { Count: > 0 })
+            {
+                Personas = response.ToList();
+            }
+        }
+        catch
+        {
+            Personas = PersonaCatalog.GetAll().ToList();
+        }
+
+        SelectedPersonaId ??= Personas.FirstOrDefault()?.Id ?? "strategist";
+    }
+
+    private async Task RefreshListsAsync()
+    {
+        try
+        {
+            var ideas = await Http.GetFromJsonAsync<List<IdeaSummaryDto>>("/api/content/ideas");
+            if (ideas is not null)
+            {
+                Ideas = ideas;
+            }
+
+            var tasks = await Http.GetFromJsonAsync<List<ProductionTaskDto>>("/api/content/tasks");
+            if (tasks is not null)
+            {
+                Tasks = tasks;
+            }
+        }
+        catch
+        {
+            // Keep whatever is already on screen if network fails.
+        }
+    }
+
+    private void ToggleIdeaForm()
+    {
+        if (IsIdeaSubmitting)
+        {
+            return;
+        }
+
+        IsIdeaFormOpen = !IsIdeaFormOpen;
+        IdeaFormStatus = string.Empty;
+        Console.WriteLine($"[CreatorHQ] Idea composer toggled -> {IsIdeaFormOpen}");
+        if (!IsIdeaFormOpen)
+        {
+            NewIdea = new();
+        }
+    }
+
+    private void HandleIdeaInvalid()
+    {
+        IdeaFormStatus = "Fill the required fields before saving.";
+    }
+
+    private async Task SubmitIdeaAsync()
+    {
+        if (IsIdeaSubmitting)
+        {
+            return;
+        }
+
+        IdeaFormStatus = string.Empty;
+        IsIdeaSubmitting = true;
+        Console.WriteLine("[CreatorHQ] Manual idea save triggered");
+
+        try
+        {
+            var response = await Http.PostAsJsonAsync("/api/content/ideas", NewIdea);
+            if (response.IsSuccessStatusCode)
+            {
+                var created = await response.Content.ReadFromJsonAsync<IdeaSummaryDto>();
+                LatestIdeaIds.Clear();
+                if (created is not null)
+                {
+                    LatestIdeaIds.Add(created.Id);
+                }
+                await RefreshListsAsync();
+                NewIdea = new();
+                IsIdeaFormOpen = false;
+                IdeaFormStatus = string.Empty;
+            }
+            else
+            {
+                var body = await response.Content.ReadAsStringAsync();
+                IdeaFormStatus = string.IsNullOrWhiteSpace(body)
+                    ? $"Unable to save ({response.StatusCode})"
+                    : body;
+            }
+        }
+        catch
+        {
+            IdeaFormStatus = "Save failed";
+        }
+        finally
+        {
+            IsIdeaSubmitting = false;
+        }
+    }
+
+    private Task HandleSubmitAsync() => SendPromptAsync();
+
+    private async Task SendPromptAsync()
+    {
+        if (IsSending || string.IsNullOrWhiteSpace(Prompt))
+        {
+            return;
+        }
+
+        var userMessage = Prompt.Trim();
+        Messages.Add(ChatMessage.User(userMessage));
+        IsSending = true;
+
+        try
+        {
+            var request = new BrainstormRequestDto
+            {
+                PersonaId = SelectedPersonaId,
+                Prompt = userMessage,
+                Mode = SelectedMode,
+                AutoInsert = true
+            };
+
+            var response = await Http.PostAsJsonAsync("/api/brainstorm", request);
+            if (response.IsSuccessStatusCode)
+            {
+                var payload = await response.Content.ReadFromJsonAsync<BrainstormResponseDto>();
+                if (payload is not null)
+                {
+                    Messages.Add(ChatMessage.Assistant(payload.Persona?.Name ?? CurrentPersonaName, payload.Reply));
+                    LatestIdeaIds.Clear();
+                    foreach (var idea in payload.Ideas)
+                    {
+                        LatestIdeaIds.Add(idea.Id);
+                    }
+
+                    await RefreshListsAsync();
+                }
+            }
+            else
+            {
+                Messages.Add(ChatMessage.System("Could not reach the assistant right now."));
+            }
+        }
+        catch
+        {
+            Messages.Add(ChatMessage.System("Assistant request failed."));
+        }
+        finally
+        {
+            Prompt = string.Empty;
+            IsSending = false;
+        }
+    }
+
+    private void SelectPersona(string id)
+    {
+        SelectedPersonaId = id;
+        if (_initialized)
+        {
+            Messages.Add(ChatMessage.System($"Switched to {CurrentPersonaName}."));
+        }
+    }
+
+    private void SetMode(string value)
+    {
+        SelectedMode = value;
+        if (_initialized)
+        {
+            Messages.Add(ChatMessage.System($"Mode switched to {ModeLabel}."));
+        }
+    }
+
+    private IEnumerable<DashboardBlock> BuildDashboard()
+    {
+        var brainstorm = Ideas.Count(i => IsStage(i.Stage, "brainstorm"));
+        var preProd = Ideas.Count(i => IsStage(i.Stage, "writing") || IsStage(i.Stage, "outline"));
+        var editing = Tasks.Count(t => t.Type.Equals("editing", StringComparison.OrdinalIgnoreCase));
+        var publishReady = Ideas.Count(i => IsStage(i.Stage, "publish"));
+
+        return new[]
+        {
+            new DashboardBlock("Brainstorm", $"{brainstorm} sparks", "Fill the slate", "Kick ideas from chat into backlog"),
+            new DashboardBlock("Pre-Prod", $"{preProd} in prep", "Outline sprint", "Clarify hooks + sponsor beats"),
+            new DashboardBlock("Edit", $"{editing} tasks", "Cut + polish", "Line up editors or schedule your own block"),
+            new DashboardBlock("Publish", $"{publishReady} queued", "Package drops", "Confirm assets + thumbnails")
+        };
+    }
+
+    private static bool IsStage(string value, string stage) => value?.Equals(stage, StringComparison.OrdinalIgnoreCase) ?? false;
+
+    private static string GetInitial(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return "?";
+        }
+        return input.Trim()[0].ToString().ToUpperInvariant();
+    }
+
+    private static string DescribeAge(DateTime timestamp)
+    {
+        var delta = DateTime.UtcNow - timestamp;
+        if (delta.TotalHours < 1)
+        {
+            return "Just now";
+        }
+        if (delta.TotalHours < 24)
+        {
+            return $"{Math.Round(delta.TotalHours):0}h ago";
+        }
+        return $"{Math.Round(delta.TotalDays):0}d ago";
+    }
+
+    private record DashboardBlock(string Stage, string Status, string Title, string NextAction);
+
+    private record ChatMessage(string Role, string Author, string Content)
+    {
+        public static ChatMessage User(string content) => new("user", "You", content);
+
+        public static ChatMessage Assistant(string author, string content) => new("assistant", author, content);
+
+        public static ChatMessage System(string content) => new("system", "System", content);
+    }
+
+    private class IdeaComposerModel
+    {
+        [Required]
+        public string Title { get; set; } = string.Empty;
+
+        public string Channel { get; set; } = "YouTube";
+
+        public string Stage { get; set; } = "Brainstorm";
+
+        public string? Summary { get; set; }
+    }
+}

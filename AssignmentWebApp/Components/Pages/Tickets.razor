@@ -1,0 +1,989 @@
+@page "/tickets"
+@layout MainLayout
+@rendermode InteractiveServer
+@inject HttpClient Http
+
+<div class="page-shell tickets-board">
+    <section class="page-heading">
+        <div class="heading-row">
+            <div>
+                <p class="eyebrow">Ticketing</p>
+                <h1>Tickets</h1>
+                <p class="subhead">Track and manage your team's work.</p>
+            </div>
+            <div class="heading-actions">
+                <div class="user-selector">
+                    <label class="filter-label">Logged in as:</label>
+                    <select class="filter-select" @bind="currentUserId">
+                        <option value="@((int?)null)">Select user...</option>
+                        @foreach (var user in users)
+                        {
+                            <option value="@user.Id">@user.Username</option>
+                        }
+                    </select>
+                </div>
+                <div class="notification-bell-container">
+                    <button type="button" class="notification-bell @(unreadCount > 0 ? "has-notifications" : "")" @onclick="ToggleNotificationPanel">
+                        <span class="bell-icon">🔔</span>
+                        @if (unreadCount > 0)
+                        {
+                            <span class="notification-badge">@(unreadCount > 9 ? "9+" : unreadCount)</span>
+                        }
+                    </button>
+                    @if (isNotificationPanelOpen)
+                    {
+                        <div class="notification-panel">
+                            <div class="notification-header">
+                                <span>Notifications</span>
+                                @if (notifications.Any(n => !n.IsRead))
+                                {
+                                    <button type="button" class="mark-all-read" @onclick="MarkAllReadAsync">Mark all read</button>
+                                }
+                            </div>
+                            <div class="notification-list">
+                                @if (!notifications.Any())
+                                {
+                                    <p class="no-notifications">No notifications yet</p>
+                                }
+                                else
+                                {
+                                    @foreach (var notification in notifications)
+                                    {
+                                        <div class="notification-item @(notification.IsRead ? "read" : "unread")" @onclick="() => HandleNotificationClick(notification)">
+                                            <div class="notification-content">
+                                                <p class="notification-title">@notification.Title</p>
+                                                <p class="notification-body">@notification.Body</p>
+                                                <p class="notification-time">@GetTimeAgo(notification.CreatedAt)</p>
+                                            </div>
+                                            @if (!notification.IsRead)
+                                            {
+                                                <button type="button" class="mark-read-btn" @onclick:stopPropagation @onclick="() => MarkReadAsync(notification)">✓</button>
+                                            }
+                                        </div>
+                                    }
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+                <button type="button" class="primary-button" @onclick="OpenCreateModal">
+                    <span class="button-icon">+</span>
+                    New Ticket
+                </button>
+            </div>
+        </div>
+    </section>
+
+    <div class="ticket-filters">
+        <div class="filter-group">
+            <label class="filter-label">Assignee</label>
+            <select class="filter-select" @bind="filterAssigneeId">
+                <option value="">All</option>
+                @foreach (var user in users)
+                {
+                    <option value="@user.Id">@user.Username</option>
+                }
+            </select>
+        </div>
+        <div class="filter-group">
+            <label class="filter-label">Priority</label>
+            <select class="filter-select" @bind="filterPriority">
+                <option value="">All</option>
+                <option value="@TicketPriority.High">High</option>
+                <option value="@TicketPriority.Medium">Medium</option>
+                <option value="@TicketPriority.Low">Low</option>
+            </select>
+        </div>
+        <button type="button" class="ghost-button" @onclick="ClearFilters">Clear filters</button>
+    </div>
+
+    @if (isLoading)
+    {
+        <div class="card loading-block">
+            <p class="micro">Loading tickets…</p>
+        </div>
+    }
+    else
+    {
+        <section class="kanban-board ticket-kanban">
+            @foreach (var status in ticketStatuses)
+            {
+                <article class="kanban-column ticket-column @(GetColumnDragOverClass(status))"
+                         ondragover="event.preventDefault(); this.classList.add('drag-over');"
+                         ondragleave="this.classList.remove('drag-over');"
+                         ondrop="@(async () => await HandleDrop(status))">
+                    <header>
+                        <div class="column-header-left">
+                            <span class="status-indicator status-@status.ToString().ToLower()"></span>
+                            <p class="column-title">@GetStatusLabel(status)</p>
+                            <span class="column-count">@(GetTicketsByStatus(status).Count())</span>
+                        </div>
+                    </header>
+
+                    <div class="column-body ticket-column-body">
+                        @if (!GetTicketsByStatus(status).Any())
+                        {
+                            <p class="empty-column">Drop tickets here</p>
+                        }
+                        else
+                        {
+                            @foreach (var ticket in GetTicketsByStatus(status))
+                            {
+                                <article class="ticket-card @(ticket.Priority == TicketPriority.High ? "priority-high" : null) @(ticket.Priority == TicketPriority.Low ? "priority-low" : null)"
+                                         draggable="true"
+                                         ondragstart="@(() => StartDrag(ticket))"
+                                         @onclick="() => OpenDetailModal(ticket)">
+                                    <div class="ticket-card-header">
+                                        <span class="ticket-number">@ticket.TicketNumberFormatted</span>
+                                        <span class="priority-badge priority-@ticket.Priority.ToString().ToLower()">@ticket.Priority</span>
+                                    </div>
+                                    <p class="ticket-title">@ticket.Title</p>
+                                    <div class="ticket-card-footer">
+                                        @if (ticket.AssignedToUsername is not null)
+                                        {
+                                            <span class="assignee-chip" style="background-color: @ticket.AssignedToColor">
+                                                @ticket.AssignedToUsername
+                                            </span>
+                                        }
+                                        <span class="ticket-date">@ticket.CreatedAt.ToString("MMM d")</span>
+                                    </div>
+                                </article>
+                            }
+                        }
+                    </div>
+                </article>
+            }
+        </section>
+    }
+</div>
+
+@if (isDetailModalOpen && detailTicket is not null)
+{
+    <div class="modal-overlay" @onclick="CloseDetailModal"></div>
+    <aside class="detail-modal" @onclick:stopPropagation="true">
+        <header class="detail-header">
+            <div class="detail-header-left">
+                <span class="detail-ticket-number">@detailTicket.TicketNumberFormatted</span>
+                <span class="priority-badge priority-@detailTicket.Priority.ToString().ToLower()">@detailTicket.Priority</span>
+            </div>
+            <div class="detail-header-actions">
+                <button type="button" class="watch-button @(detailTicket.IsWatching ? "watching" : "")" @onclick="ToggleWatchAsync">
+                    @(detailTicket.IsWatching ? "🔔" : "🔕")
+                </button>
+                <button type="button" class="ghost-button" @onclick="OpenEditMode">Edit</button>
+                <button type="button" class="ghost-button" @onclick="CloseDetailModal">Close</button>
+            </div>
+        </header>
+
+        <div class="detail-title-section">
+            <h2 class="detail-title">@detailTicket.Title</h2>
+            @if (detailTicket.AssignedToUsername is not null)
+            {
+                <span class="detail-assignee" style="background-color: @detailTicket.AssignedToColor">
+                    @detailTicket.AssignedToUsername
+                </span>
+            }
+        </div>
+
+        <div class="detail-tabs">
+            <button type="button" class="detail-tab @(activeDetailTab == "details" ? "active" : "")" @onclick='() => SetDetailTab("details")'>Details</button>
+            <button type="button" class="detail-tab @(activeDetailTab == "comments" ? "active" : "")" @onclick='() => SetDetailTab("comments")'>
+                Comments @(detailTicket.Comments.Count > 0 ? $"({detailTicket.Comments.Count})" : "")
+            </button>
+            <button type="button" class="detail-tab @(activeDetailTab == "activity" ? "active" : "")" @onclick='() => SetDetailTab("activity")'>Activity</button>
+        </div>
+
+        <div class="detail-content">
+            @if (activeDetailTab == "details")
+            {
+                <div class="detail-description">
+                    <h3>Description</h3>
+                    <p>@(string.IsNullOrWhiteSpace(detailTicket.Description) ? "No description provided." : detailTicket.Description)</p>
+                </div>
+                <div class="detail-meta">
+                    <div class="meta-item">
+                        <span class="meta-label">Status</span>
+                        <span class="meta-value status-@detailTicket.Status.ToString().ToLower()">@GetStatusLabel(detailTicket.Status)</span>
+                    </div>
+                    <div class="meta-item">
+                        <span class="meta-label">Created by</span>
+                        <span class="meta-value">@detailTicket.CreatedBy</span>
+                    </div>
+                    <div class="meta-item">
+                        <span class="meta-label">Created</span>
+                        <span class="meta-value">@detailTicket.CreatedAt.ToString("MMM d, yyyy h:mm tt")</span>
+                    </div>
+                </div>
+            }
+            else if (activeDetailTab == "comments")
+            {
+                <div class="comments-section">
+                    <div class="comments-list">
+                        @if (!detailTicket.Comments.Any())
+                        {
+                            <p class="no-comments">No comments yet. Be the first to comment!</p>
+                        }
+                        else
+                        {
+                            @foreach (var comment in detailTicket.Comments)
+                            {
+                                <div class="comment-thread">
+                                    <div class="comment-item">
+                                        <div class="comment-avatar" style="background-color: @comment.AuthorColor">
+                                            @comment.AuthorUsername[0].ToString().ToUpper()
+                                        </div>
+                                        <div class="comment-content">
+                                            <div class="comment-header">
+                                                <span class="comment-author">@comment.AuthorUsername</span>
+                                                <span class="comment-time">@GetTimeAgo(comment.CreatedAt)</span>
+                                            </div>
+                                            <p class="comment-text">@((MarkupString)RenderMentions(comment.Content))</p>
+                                            <button type="button" class="reply-button" @onclick="() => StartReply(comment.Id)">Reply</button>
+                                        </div>
+                                    </div>
+                                    @if (comment.Replies.Any())
+                                    {
+                                        @foreach (var reply in comment.Replies)
+                                        {
+                                            <div class="comment-item reply">
+                                                <div class="comment-avatar small" style="background-color: @reply.AuthorColor">
+                                                    @reply.AuthorUsername[0].ToString().ToUpper()
+                                                </div>
+                                                <div class="comment-content">
+                                                    <div class="comment-header">
+                                                        <span class="comment-author">@reply.AuthorUsername</span>
+                                                        <span class="comment-time">@GetTimeAgo(reply.CreatedAt)</span>
+                                                    </div>
+                                                    <p class="comment-text">@((MarkupString)RenderMentions(reply.Content))</p>
+                                                </div>
+                                            </div>
+                                        }
+                                    }
+                                </div>
+                            }
+                        }
+                    </div>
+
+                    <div class="comment-input-section">
+                        @if (replyingToCommentId.HasValue)
+                        {
+                            <div class="replying-to-banner">
+                                <span>Replying to comment</span>
+                                <button type="button" class="cancel-reply" @onclick="CancelReply">×</button>
+                            </div>
+                        }
+                        <div class="comment-input-wrapper">
+                            <input type="text"
+                                   class="comment-input"
+                                   placeholder="Add a comment... (use @@username to mention)"
+                                   @bind="newCommentText"
+                                   @bind:event="oninput"
+                                   @onkeydown="HandleCommentKeyDown" />
+                            @if (showMentionDropdown)
+                            {
+                                <div class="mention-dropdown">
+                                    @foreach (var user in filteredMentionUsers)
+                                    {
+                                        <button type="button" class="mention-option" @onclick="() => SelectMention(user)">
+                                            <span class="mention-avatar" style="background-color: @user.Color">@user.Username[0]</span>
+                                            <span>@user.Username</span>
+                                        </button>
+                                    }
+                                </div>
+                            }
+                        </div>
+                        <button type="button" class="primary-button comment-submit" @onclick="SubmitCommentAsync" disabled="@(string.IsNullOrWhiteSpace(newCommentText))">
+                            Post
+                        </button>
+                    </div>
+                </div>
+            }
+            else if (activeDetailTab == "activity")
+            {
+                <div class="activity-section">
+                    @if (!detailTicket.Activities.Any())
+                    {
+                        <p class="no-activity">No activity yet.</p>
+                    }
+                    else
+                    {
+                        <div class="activity-timeline">
+                            @foreach (var activity in detailTicket.Activities)
+                            {
+                                <div class="activity-item">
+                                    <div class="activity-icon">
+                                        @GetActivityIcon(activity.Action)
+                                    </div>
+                                    <div class="activity-content">
+                                        <p class="activity-text">
+                                            <strong>@activity.ActorUsername</strong> @activity.Action
+                                            @if (!string.IsNullOrWhiteSpace(activity.OldValue))
+                                            {
+                                                <span class="activity-change">from "@activity.OldValue"</span>
+                                            }
+                                            @if (!string.IsNullOrWhiteSpace(activity.NewValue))
+                                            {
+                                                <span class="activity-change">to "@activity.NewValue"</span>
+                                            }
+                                        </p>
+                                        <span class="activity-time">@GetTimeAgo(activity.CreatedAt)</span>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    </aside>
+}
+
+@if (isEditModalOpen)
+{
+    <div class="modal-overlay" @onclick="CloseEditModal"></div>
+    <aside class="modal-panel" @onclick:stopPropagation="true">
+        <header class="modal-header">
+            <h2>Edit @detailTicket?.TicketNumberFormatted</h2>
+            <div class="modal-header-actions">
+                <button type="button" class="danger-button" @onclick="DeleteTicketAsync">Delete</button>
+                <button type="button" class="ghost-button" @onclick="CloseEditModal">Cancel</button>
+            </div>
+        </header>
+
+        <div class="modal-body">
+            <div class="form-group">
+                <label class="form-label" for="ticket-title">Title *</label>
+                <input type="text" id="ticket-title" class="form-input" @bind="ticketForm.Title" placeholder="Brief description of the issue" />
+            </div>
+
+            <div class="form-group">
+                <label class="form-label" for="ticket-description">Description</label>
+                <textarea id="ticket-description" class="form-textarea" @bind="ticketForm.Description" placeholder="Detailed information, steps to reproduce, etc." rows="4"></textarea>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label class="form-label" for="ticket-priority">Priority</label>
+                    <select id="ticket-priority" class="form-select" @bind="ticketForm.Priority">
+                        <option value="@TicketPriority.High">High</option>
+                        <option value="@TicketPriority.Medium">Medium</option>
+                        <option value="@TicketPriority.Low">Low</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="ticket-status">Status</label>
+                    <select id="ticket-status" class="form-select" @bind="ticketForm.Status">
+                        <option value="@TicketStatus.Open">Open</option>
+                        <option value="@TicketStatus.InProgress">In Progress</option>
+                        <option value="@TicketStatus.Review">Review</option>
+                        <option value="@TicketStatus.Done">Done</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label" for="ticket-assignee">Assignee</label>
+                <select id="ticket-assignee" class="form-select" @bind="ticketForm.AssignedToUserId">
+                    <option value="@((int?)null)">Unassigned</option>
+                    @foreach (var user in users)
+                    {
+                        <option value="@user.Id">@user.Username</option>
+                    }
+                </select>
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(errorMessage))
+            {
+                <p class="error-message">@errorMessage</p>
+            }
+        </div>
+
+        <footer class="modal-footer">
+            <button type="button" class="primary-button" @onclick="SaveTicketAsync">
+                Save Changes
+            </button>
+        </footer>
+    </aside>
+}
+
+@if (isCreateModalOpen)
+{
+    <div class="modal-overlay" @onclick="CloseCreateModal"></div>
+    <aside class="modal-panel" @onclick:stopPropagation="true">
+        <header class="modal-header">
+            <h2>Create Ticket</h2>
+            <div class="modal-header-actions">
+                <button type="button" class="ghost-button" @onclick="CloseCreateModal">Cancel</button>
+            </div>
+        </header>
+
+        <div class="modal-body">
+            <div class="form-group">
+                <label class="form-label" for="create-title">Title *</label>
+                <input type="text" id="create-title" class="form-input" @bind="ticketForm.Title" placeholder="Brief description of the issue" />
+            </div>
+
+            <div class="form-group">
+                <label class="form-label" for="create-description">Description</label>
+                <textarea id="create-description" class="form-textarea" @bind="ticketForm.Description" placeholder="Detailed information, steps to reproduce, etc." rows="4"></textarea>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label class="form-label" for="create-priority">Priority</label>
+                    <select id="create-priority" class="form-select" @bind="ticketForm.Priority">
+                        <option value="@TicketPriority.High">High</option>
+                        <option value="@TicketPriority.Medium">Medium</option>
+                        <option value="@TicketPriority.Low">Low</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="create-status">Status</label>
+                    <select id="create-status" class="form-select" @bind="ticketForm.Status">
+                        <option value="@TicketStatus.Open">Open</option>
+                        <option value="@TicketStatus.InProgress">In Progress</option>
+                        <option value="@TicketStatus.Review">Review</option>
+                        <option value="@TicketStatus.Done">Done</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label" for="create-assignee">Assignee</label>
+                <select id="create-assignee" class="form-select" @bind="ticketForm.AssignedToUserId">
+                    <option value="@((int?)null)">Unassigned</option>
+                    @foreach (var user in users)
+                    {
+                        <option value="@user.Id">@user.Username</option>
+                    }
+                </select>
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(errorMessage))
+            {
+                <p class="error-message">@errorMessage</p>
+            }
+        </div>
+
+        <footer class="modal-footer">
+            <button type="button" class="primary-button" @onclick="CreateTicketAsync">
+                Create Ticket
+            </button>
+        </footer>
+    </aside>
+}
+
+@code {
+    private List<TicketDto> tickets = new();
+    private List<TicketUserDto> users = new();
+    private List<NotificationDto> notifications = new();
+    private bool isLoading = true;
+    private bool isDetailModalOpen;
+    private bool isEditModalOpen;
+    private bool isCreateModalOpen;
+    private TicketDetailDto? detailTicket;
+    private TicketDto? draggingTicket;
+    private string? errorMessage;
+    private TicketFormData ticketForm = new();
+    private int? filterAssigneeId;
+    private TicketPriority? filterPriority;
+    private int? currentUserId;
+    private bool isNotificationPanelOpen;
+    private int unreadCount => notifications.Count(n => !n.IsRead);
+
+    private string activeDetailTab = "details";
+    private string newCommentText = string.Empty;
+    private int? replyingToCommentId;
+    private bool showMentionDropdown;
+    private string mentionSearchText = string.Empty;
+    private List<TicketUserDto> filteredMentionUsers => users
+        .Where(u => u.Username.Contains(mentionSearchText, StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    private readonly TicketStatus[] ticketStatuses = Enum.GetValues<TicketStatus>();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadDataAsync();
+    }
+
+    private async Task LoadDataAsync()
+    {
+        isLoading = true;
+        try
+        {
+            var ticketsTask = Http.GetFromJsonAsync<List<TicketDto>>("/api/tickets");
+            var usersTask = Http.GetFromJsonAsync<List<TicketUserDto>>("/api/ticket-users");
+
+            await Task.WhenAll(ticketsTask, usersTask);
+
+            tickets = ticketsTask.Result ?? new();
+            users = usersTask.Result ?? new();
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task LoadNotificationsAsync()
+    {
+        if (!currentUserId.HasValue)
+        {
+            notifications = new();
+            return;
+        }
+
+        var user = users.FirstOrDefault(u => u.Id == currentUserId.Value);
+        if (user is null)
+        {
+            notifications = new();
+            return;
+        }
+
+        try
+        {
+            notifications = await Http.GetFromJsonAsync<List<NotificationDto>>($"/api/notifications?username={Uri.EscapeDataString(user.Username)}") ?? new();
+        }
+        catch
+        {
+            notifications = new();
+        }
+    }
+
+    private void ToggleNotificationPanel()
+    {
+        isNotificationPanelOpen = !isNotificationPanelOpen;
+        if (isNotificationPanelOpen)
+        {
+            _ = LoadNotificationsAsync();
+        }
+    }
+
+    private async Task MarkReadAsync(NotificationDto notification)
+    {
+        if (notification.IsRead) return;
+
+        var response = await Http.PutAsync($"/api/notifications/{notification.Id}/read", null);
+        if (response.IsSuccessStatusCode)
+        {
+            var index = notifications.FindIndex(n => n.Id == notification.Id);
+            if (index >= 0)
+            {
+                notifications[index] = new NotificationDto(
+                    notification.Id, notification.Username, notification.Title, notification.Body,
+                    notification.Type, notification.TicketId, notification.TicketNumberFormatted,
+                    notification.CommentId, true, notification.CreatedAt);
+            }
+        }
+    }
+
+    private async Task MarkAllReadAsync()
+    {
+        var user = users.FirstOrDefault(u => u.Id == currentUserId.Value);
+        if (user is null) return;
+
+        var response = await Http.PutAsync($"/api/notifications/read-all?username={Uri.EscapeDataString(user.Username)}", null);
+        if (response.IsSuccessStatusCode)
+        {
+            notifications = notifications.Select(n => new NotificationDto(
+                n.Id, n.Username, n.Title, n.Body, n.Type, n.TicketId, n.TicketNumberFormatted,
+                n.CommentId, true, n.CreatedAt)).ToList();
+        }
+    }
+
+    private void HandleNotificationClick(NotificationDto notification)
+    {
+        if (!notification.IsRead)
+        {
+            _ = MarkReadAsync(notification);
+        }
+    }
+
+    private async Task OpenDetailModal(TicketDto ticket)
+    {
+        var userParam = currentUserId.HasValue ? $"?userId={currentUserId.Value}" : "";
+        var detail = await Http.GetFromJsonAsync<TicketDetailDto>($"/api/tickets/{ticket.Id}{userParam}");
+        if (detail is not null)
+        {
+            detailTicket = detail;
+            isDetailModalOpen = true;
+            activeDetailTab = "details";
+        }
+    }
+
+    private void CloseDetailModal()
+    {
+        isDetailModalOpen = false;
+        detailTicket = null;
+        newCommentText = string.Empty;
+        replyingToCommentId = null;
+        showMentionDropdown = false;
+    }
+
+    private void OpenEditMode()
+    {
+        if (detailTicket is null) return;
+
+        ticketForm = new TicketFormData
+        {
+            Title = detailTicket.Title,
+            Description = detailTicket.Description,
+            Priority = detailTicket.Priority,
+            Status = detailTicket.Status,
+            AssignedToUserId = detailTicket.AssignedToUserId
+        };
+        isEditModalOpen = true;
+    }
+
+    private void OpenEditModal(TicketDto ticket)
+    {
+        _ = OpenDetailModal(ticket);
+    }
+
+    private void CloseEditModal()
+    {
+        isEditModalOpen = false;
+        errorMessage = null;
+    }
+
+    private void OpenCreateModal()
+    {
+        ticketForm = new TicketFormData();
+        errorMessage = null;
+        isCreateModalOpen = true;
+    }
+
+    private void CloseCreateModal()
+    {
+        isCreateModalOpen = false;
+        errorMessage = null;
+    }
+
+    private async Task ToggleWatchAsync()
+    {
+        if (detailTicket is null || !currentUserId.HasValue) return;
+
+        var user = users.FirstOrDefault(u => u.Id == currentUserId.Value);
+        if (user is null) return;
+
+        HttpResponseMessage response;
+        if (detailTicket.IsWatching)
+        {
+            response = await Http.DeleteAsync($"/api/tickets/{detailTicket.Id}/watch?userId={currentUserId.Value}");
+        }
+        else
+        {
+            response = await Http.PostAsync($"/api/tickets/{detailTicket.Id}/watch?userId={currentUserId.Value}", null);
+        }
+
+        if (response.IsSuccessStatusCode)
+        {
+            var updated = await Http.GetFromJsonAsync<TicketDetailDto>($"/api/tickets/{detailTicket.Id}?userId={currentUserId.Value}");
+            if (updated is not null)
+            {
+                detailTicket = updated;
+            }
+        }
+    }
+
+    private IEnumerable<TicketDto> GetFilteredTickets()
+    {
+        var query = tickets.AsEnumerable();
+
+        if (filterAssigneeId.HasValue)
+        {
+            query = query.Where(t => t.AssignedToUserId == filterAssigneeId.Value);
+        }
+
+        if (filterPriority.HasValue)
+        {
+            query = query.Where(t => t.Priority == filterPriority.Value);
+        }
+
+        return query;
+    }
+
+    private IEnumerable<TicketDto> GetTicketsByStatus(TicketStatus status)
+    {
+        return GetFilteredTickets().Where(t => t.Status == status).OrderByDescending(t => t.Priority).ThenByDescending(t => t.CreatedAt);
+    }
+
+    private void StartDrag(TicketDto ticket)
+    {
+        draggingTicket = ticket;
+    }
+
+    private async Task HandleDrop(TicketStatus status)
+    {
+        if (draggingTicket is null) return;
+
+        if (draggingTicket.Status == status)
+        {
+            draggingTicket = null;
+            return;
+        }
+
+        var user = users.FirstOrDefault(u => u.Id == currentUserId.Value);
+        var actorParam = user is not null ? $"?actorUsername={Uri.EscapeDataString(user.Username)}" : "";
+
+        var response = await Http.PutAsJsonAsync($"/api/tickets/{draggingTicket.Id}{actorParam}", new UpdateTicketRequest { Status = status });
+        if (response.IsSuccessStatusCode)
+        {
+            var updated = await response.Content.ReadFromJsonAsync<TicketDto>();
+            if (updated is not null)
+            {
+                var index = tickets.FindIndex(t => t.Id == draggingTicket!.Id);
+                if (index >= 0)
+                {
+                    tickets[index] = updated;
+                }
+            }
+        }
+
+        draggingTicket = null;
+    }
+
+    private string GetColumnDragOverClass(TicketStatus status)
+    {
+        if (draggingTicket is null || draggingTicket.Status == status) return "";
+        return "column-drag-over";
+    }
+
+    private void SetDetailTab(string tab)
+    {
+        activeDetailTab = tab;
+    }
+
+    private void StartReply(int commentId)
+    {
+        replyingToCommentId = commentId;
+        newCommentText = string.Empty;
+    }
+
+    private void CancelReply()
+    {
+        replyingToCommentId = null;
+    }
+
+    private void HandleCommentKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "@")
+        {
+            mentionSearchText = "@";
+            showMentionDropdown = true;
+        }
+        else if (e.Key == "Escape")
+        {
+            showMentionDropdown = false;
+            mentionSearchText = string.Empty;
+        }
+        else if (showMentionDropdown && e.Key.Length == 1)
+        {
+            mentionSearchText += e.Key;
+        }
+    }
+
+    private void SelectMention(TicketUserDto user)
+    {
+        var atIndex = newCommentText.LastIndexOf('@');
+        if (atIndex >= 0)
+        {
+            newCommentText = newCommentText.Substring(0, atIndex) + "@" + user.Username + " ";
+        }
+        showMentionDropdown = false;
+        mentionSearchText = string.Empty;
+    }
+
+    private async Task SubmitCommentAsync()
+    {
+        if (detailTicket is null || !currentUserId.HasValue || string.IsNullOrWhiteSpace(newCommentText)) return;
+
+        var user = users.FirstOrDefault(u => u.Id == currentUserId.Value);
+        if (user is null) return;
+
+        var response = await Http.PostAsync($"/api/tickets/{detailTicket.Id}/comments?authorUsername={Uri.EscapeDataString(user.Username)}&authorColor={Uri.EscapeDataString(user.Color)}",
+            JsonContent.Create(new CreateCommentRequest
+            {
+                Content = newCommentText,
+                ParentCommentId = replyingToCommentId
+            }));
+
+        if (response.IsSuccessStatusCode)
+        {
+            newCommentText = string.Empty;
+            replyingToCommentId = null;
+
+            var updated = await Http.GetFromJsonAsync<TicketDetailDto>($"/api/tickets/{detailTicket.Id}?userId={currentUserId.Value}");
+            if (updated is not null)
+            {
+                detailTicket = updated;
+            }
+        }
+    }
+
+    private async Task SaveTicketAsync()
+    {
+        if (detailTicket is null || string.IsNullOrWhiteSpace(ticketForm.Title))
+        {
+            errorMessage = "Title is required.";
+            return;
+        }
+
+        var user = users.FirstOrDefault(u => u.Id == currentUserId.Value);
+        var actorParam = user is not null ? $"?actorUsername={Uri.EscapeDataString(user.Username)}" : "";
+
+        var response = await Http.PutAsJsonAsync($"/api/tickets/{detailTicket.Id}{actorParam}", new UpdateTicketRequest
+        {
+            Title = ticketForm.Title,
+            Description = ticketForm.Description,
+            Priority = ticketForm.Priority,
+            Status = ticketForm.Status,
+            AssignedToUserId = ticketForm.AssignedToUserId == 0 ? null : ticketForm.AssignedToUserId
+        });
+
+        if (response.IsSuccessStatusCode)
+        {
+            var updated = await Http.GetFromJsonAsync<TicketDetailDto>($"/api/tickets/{detailTicket.Id}?userId={currentUserId.Value}");
+            if (updated is not null)
+            {
+                detailTicket = updated;
+            }
+
+            var index = tickets.FindIndex(t => t.Id == detailTicket!.Id);
+            if (index >= 0)
+            {
+                tickets[index] = TicketDto.FromEntity(new Ticket
+                {
+                    Id = detailTicket.Id,
+                    TicketNumber = detailTicket.TicketNumber,
+                    Title = detailTicket.Title,
+                    Description = detailTicket.Description,
+                    Priority = detailTicket.Priority,
+                    Status = detailTicket.Status,
+                    AssignedToUserId = detailTicket.AssignedToUserId,
+                    AssignedTo = new TicketUser { Id = detailTicket.AssignedToUserId ?? 0, Username = detailTicket.AssignedToUsername ?? "", Color = detailTicket.AssignedToColor ?? "" },
+                    CreatedBy = detailTicket.CreatedBy,
+                    CreatedAt = detailTicket.CreatedAt,
+                    UpdatedAt = detailTicket.UpdatedAt
+                });
+            }
+
+            CloseEditModal();
+        }
+        else
+        {
+            errorMessage = "Failed to save ticket.";
+        }
+    }
+
+    private async Task CreateTicketAsync()
+    {
+        if (string.IsNullOrWhiteSpace(ticketForm.Title))
+        {
+            errorMessage = "Title is required.";
+            return;
+        }
+
+        var user = users.FirstOrDefault(u => u.Id == currentUserId.Value);
+        var createdBy = user?.Username ?? "Anonymous";
+
+        var response = await Http.PostAsJsonAsync("/api/tickets", new CreateTicketRequest
+        {
+            Title = ticketForm.Title,
+            Description = ticketForm.Description,
+            Priority = ticketForm.Priority,
+            Status = ticketForm.Status,
+            AssignedToUserId = ticketForm.AssignedToUserId == 0 ? null : ticketForm.AssignedToUserId,
+            CreatedBy = createdBy
+        });
+
+        if (response.IsSuccessStatusCode)
+        {
+            var saved = await response.Content.ReadFromJsonAsync<TicketDto>();
+            if (saved is not null)
+            {
+                tickets.Insert(0, saved);
+            }
+
+            CloseCreateModal();
+        }
+        else
+        {
+            errorMessage = "Failed to create ticket.";
+        }
+    }
+
+    private async Task DeleteTicketAsync()
+    {
+        if (detailTicket is null) return;
+
+        var response = await Http.DeleteAsync($"/api/tickets/{detailTicket.Id}");
+        if (response.IsSuccessStatusCode)
+        {
+            tickets.RemoveAll(t => t.Id == detailTicket.Id);
+            CloseDetailModal();
+            CloseEditModal();
+        }
+        else
+        {
+            errorMessage = "Failed to delete ticket.";
+        }
+    }
+
+    private void ClearFilters()
+    {
+        filterAssigneeId = null;
+        filterPriority = null;
+    }
+
+    private static string GetStatusLabel(TicketStatus status)
+    {
+        return status switch
+        {
+            TicketStatus.Open => "Open",
+            TicketStatus.InProgress => "In Progress",
+            TicketStatus.Review => "Review",
+            TicketStatus.Done => "Done",
+            _ => status.ToString()
+        };
+    }
+
+    private static string GetTimeAgo(DateTime dateTime)
+    {
+        var span = DateTime.UtcNow - dateTime;
+        if (span.TotalMinutes < 1) return "just now";
+        if (span.TotalMinutes < 60) return $"{(int)span.TotalMinutes}m ago";
+        if (span.TotalHours < 24) return $"{(int)span.TotalHours}h ago";
+        if (span.TotalDays < 7) return $"{(int)span.TotalDays}d ago";
+        return dateTime.ToString("MMM d");
+    }
+
+    private static string RenderMentions(string content)
+    {
+        return System.Text.RegularExpressions.Regex.Replace(content, @"@(\w+)", "<span class=\"mention\">@$1</span>");
+    }
+
+    private static string GetActivityIcon(string action)
+    {
+        if (action.Contains("created")) return "✨";
+        if (action.Contains("assigned")) return "👤";
+        if (action.Contains("moved")) return "➡️";
+        if (action.Contains("priority")) return "📊";
+        if (action.Contains("commented")) return "💬";
+        if (action.Contains("watching")) return "👀";
+        if (action.Contains("description")) return "📝";
+        return "📌";
+    }
+
+    private class TicketFormData
+    {
+        public string Title { get; set; } = string.Empty;
+        public string? Description { get; set; }
+        public TicketPriority Priority { get; set; } = TicketPriority.Medium;
+        public TicketStatus Status { get; set; } = TicketStatus.Open;
+        public int? AssignedToUserId { get; set; }
+    }
+}

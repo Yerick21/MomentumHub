@@ -1,0 +1,33 @@
+@using Microsoft.AspNetCore.Components.Routing
+
+<nav class="sidebar-nav">
+    <header class="nav-brand">
+        <div class="brand-icon">⚡️</div>
+        <div>
+            <p class="eyebrow">Daily control center</p>
+            <h2>Creator Hub</h2>
+        </div>
+    </header>
+
+    <section class="nav-section">
+        <p class="section-title">Spaces</p>
+        <NavLink href="/" Match="NavLinkMatch.All">
+            <span class="nav-icon">✏️</span>
+            <span>Content Creation</span>
+        </NavLink>
+        <NavLink href="/school">
+            <span class="nav-icon">🎓</span>
+            <span>School</span>
+        </NavLink>
+        <NavLink href="/tickets">
+            <span class="nav-icon">🎫</span>
+            <span>Tickets</span>
+        </NavLink>
+    </section>
+
+    <section class="nav-section upcoming">
+        <p class="section-title">Future tabs</p>
+        <div class="soon-pill">+ Add a space</div>
+        <p class="hint">Duplicate a link above when you're ready to track more areas.</p>
+    </section>
+</nav>

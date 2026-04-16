@@ -1,0 +1,630 @@
+﻿@page "/school"
+@using AssignmentWebApp.Components.Layout
+@layout MainLayout
+@rendermode InteractiveServer
+@inject AssignmentWebApp.Services.AssignmentService AssignmentService
+@inject CanvasService CanvasService
+@inject CanvasCalendarService CanvasCalendarService
+@inject IOptions<CanvasOptions> CanvasOptions
+@inject IHttpContextAccessor HttpContextAccessor
+@inject IBoardStateStore BoardStateStore
+@inject IJSRuntime JS
+
+<div class="page-shell school-board">
+    <section class="page-heading">
+        <p class="eyebrow">School</p>
+        <div>
+            <h1>Daily to-do list</h1>
+            <p class="subhead">Automatically synced with your Google Sheet every morning.</p>
+        </div>
+    </section>
+
+    @if (assignments is null)
+    {
+        <div class="card loading-block">
+            <p class="micro">Syncing Google Sheets…</p>
+        </div>
+    }
+    else if (assignments.Count == 0)
+    {
+        <div class="card empty-state">
+            <h2>All caught up 🎉</h2>
+            <p>Once a new task lands in the sheet it will drop in here automatically.</p>
+        </div>
+    }
+    else
+    {
+        <div class="board-controls">
+            <button type="button" class="column-toggle" @onclick="ToggleCompactColumns">
+                @(isCompactColumns ? "Expand columns" : "Compress columns")
+            </button>
+        </div>
+        <section class="kanban-board @(isCompactColumns ? "compact" : null)">
+            @foreach (var column in boardColumns)
+            {
+                var isCollapsed = collapsedColumns.Contains(column.Title);
+                <article class="kanban-column @(isCollapsed ? "collapsed" : null)">
+                    <header>
+                        <div>
+                            <p class="column-title">@column.Title</p>
+                            <p class="column-subtitle">@column.Message</p>
+                        </div>
+                        <button type="button" class="column-toggle" @onclick="() => ToggleColumn(column.Title)">
+                            @(isCollapsed ? "Show" : "Hide")
+                        </button>
+                    </header>
+
+                    @if (!isCollapsed)
+                    {
+                        <div class="column-body">
+                            @if (column.Assignments.Count == 0)
+                            {
+                                <p class="empty-column">Nothing here right now.</p>
+                            }
+                            else
+                            {
+                                @foreach (var assignment in column.Assignments)
+                                {
+                                    <article class="@GetCardClasses(assignment)">
+                                        <div class="checkbox-shell">
+                                            <input type="checkbox" checked="@IsCompleted(assignment)" @onclick="() => ToggleCompleteAsync(assignment)" />
+                                            <span class="checkmark"></span>
+                                        </div>
+                                        <div class="todo-body">
+                                            <div class="todo-header">
+                                                <p class="todo-title">@assignment.Name</p>
+                                                <span class="source-tag">@GetSourceLabel(assignment.Source)</span>
+                                            </div>
+                                            <p class="todo-meta">@assignment.Date • @assignment.DueTime</p>
+                                        </div>
+                                        <span class="todo-pill">@BuildDateLabel(assignment.Date)</span>
+                                        <button type="button" class="focus-trigger" @onclick="() => OpenFocusAsync(assignment)">
+                                            Focus
+                                        </button>
+                                    </article>
+                                }
+                            }
+                        </div>
+                    }
+                </article>
+            }
+        </section>
+    }
+
+    @if (isFocusOpen)
+    {
+        <div class="focus-overlay" @onclick="CloseFocus"></div>
+        <aside class="focus-panel" @onclick:stopPropagation="true">
+            <header class="focus-header">
+                <div>
+                    <p class="eyebrow">Focus mode</p>
+                    <h2>@(focusItem?.Title ?? focusedAssignment?.Name)</h2>
+                </div>
+                <button class="ghost-button" @onclick="CloseFocus">Close</button>
+            </header>
+
+            @if (isFocusLoading)
+            {
+                <p class="micro">Pulling Canvas details…</p>
+            }
+            else if (focusError is not null)
+            {
+                <div class="focus-error">
+                    <p>@focusError</p>
+                    <p class="hint">We'll swap this stub out once OAuth credentials are in place.</p>
+                </div>
+            }
+            else if (focusItem is not null)
+            {
+                <div class="focus-tabs">
+                    <button type="button" class="focus-tab @(activeFocusTab == FocusTabs.Details ? "active" : null)" @onclick="() => SetFocusTab(FocusTabs.Details)">Details</button>
+                    <button type="button" class="focus-tab @(activeFocusTab == FocusTabs.Notes ? "active" : null)" @onclick="() => SetFocusTab(FocusTabs.Notes)">Notes</button>
+                </div>
+
+                @if (activeFocusTab == FocusTabs.Details)
+                {
+                    <div class="focus-meta">
+                        @if (!string.IsNullOrWhiteSpace(focusItem.Course))
+                        {
+                            <span>@focusItem.Course</span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(focusItem.Module))
+                        {
+                            <span>@focusItem.Module</span>
+                        }
+                        @if (focusItem.DueAt is not null)
+                        {
+                            <span>@focusItem.DueAt?.ToString("MMM d • h:mm tt")</span>
+                        }
+                    </div>
+
+                    <p class="focus-description">@focusItem.Description</p>
+
+                    @if (focusItem.Checklist.Count > 0)
+                    {
+                        <ul class="focus-checklist">
+                            @foreach (var step in focusItem.Checklist)
+                            {
+                                <li>
+                                    <input type="checkbox" disabled />
+                                    <span>@step</span>
+                                </li>
+                            }
+                        </ul>
+                    }
+
+                    <div class="focus-footer">
+                        @if (!string.IsNullOrWhiteSpace(focusItem.SubmissionUrl))
+                        {
+                            <a class="primary-link" href="@focusItem.SubmissionUrl" target="_blank" rel="noopener noreferrer">Open in Canvas</a>
+                        }
+                        <p class="hint">ICS events use calendar details now; OAuth assignments will replace this once credentials arrive.</p>
+                    </div>
+
+            }
+            else
+            {
+                <section class="notes-panel">
+                    <label class="notes-label" for="notes-box">Personal notes</label>
+                    <textarea id="notes-box" class="notes-box" placeholder="Write reminders, blockers, or links for yourself" @bind="noteDraft"></textarea>
+                    <div class="notes-footer">
+                        <button type="button" class="ghost-button" @onclick="SaveNoteAsync">Save note</button>
+                        @if (!string.IsNullOrWhiteSpace(noteStatus))
+                        {
+                            <span class="hint">@noteStatus</span>
+                        }
+                    </div>
+
+                    <div class="reminder-row">
+                        <div class="reminder-header">
+                            <p class="reminder-label">Need a nudge later?</p>
+                            <div class="reminder-buttons">
+                                <button type="button" class="reminder-button" disabled="@reminderBusy" @onclick="() => ScheduleReminderAsync(TimeSpan.FromMinutes(30))">30 min</button>
+                                <button type="button" class="reminder-button" disabled="@reminderBusy" @onclick="() => ScheduleReminderAsync(TimeSpan.FromHours(1))">1 hr</button>
+                                <button type="button" class="reminder-button" disabled="@reminderBusy" @onclick="() => ScheduleReminderAsync(TimeSpan.FromHours(3))">3 hr</button>
+                            </div>
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(reminderStatus))
+                        {
+                            <p class="hint">@reminderStatus</p>
+                        }
+                    </div>
+                </section>
+            }
+            }
+        </aside>
+    }
+</div>
+
+@code {
+    private List<Assignment>? assignments;
+    private CanvasFocusItem? focusItem;
+    private Assignment? focusedAssignment;
+    private bool isFocusOpen;
+    private bool isFocusLoading;
+    private string? focusError;
+    private List<BoardColumn> boardColumns = new();
+    private string activeFocusTab = FocusTabs.Details;
+    private string noteDraft = string.Empty;
+    private string? noteStatus;
+    private string? reminderStatus;
+    private bool reminderBusy;
+    private Dictionary<string, string> notes = new();
+    private HashSet<string> completedKeys = new();
+    private HashSet<string> collapsedColumns = new();
+    private bool isCompactColumns;
+    private string? userStateId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        userStateId = ResolveUserId();
+
+        var sheetTask = AssignmentService.GetAssignmentsAsync();
+        var calendarTask = CanvasCalendarService.GetAssignmentsFromCalendarAsync();
+
+        await Task.WhenAll(sheetTask, calendarTask);
+
+        assignments = sheetTask.Result
+            .Concat(calendarTask.Result)
+            .OrderBy(a => ParseDate(a.Date))
+            .ThenBy(a => a.DueTime)
+            .ToList();
+
+        await LoadBoardStateAsync();
+        BuildBoardColumns();
+    }
+
+    // no OnAfterRender override needed once user id comes from cookies
+
+    private async Task OpenFocusAsync(Assignment assignment)
+    {
+        focusedAssignment = assignment;
+        isFocusOpen = true;
+        focusError = null;
+        activeFocusTab = FocusTabs.Details;
+        LoadNoteDraft(assignment);
+
+        if (assignment.Source == AssignmentSource.CanvasCalendar)
+        {
+            isFocusLoading = false;
+            focusItem = BuildCalendarFocusItem(assignment);
+            return;
+        }
+
+        isFocusLoading = true;
+        try
+        {
+            focusItem = await CanvasService.GetFocusDetailsAsync(assignment);
+        }
+        catch
+        {
+            focusError = "Canvas OAuth not configured yet. Add credentials to load the real assignment.";
+            focusItem = null;
+        }
+        finally
+        {
+            isFocusLoading = false;
+        }
+    }
+
+    private CanvasFocusItem BuildCalendarFocusItem(Assignment assignment)
+    {
+        var options = CanvasOptions.Value;
+        var dueAt = BuildDueAt(assignment);
+        var description = string.IsNullOrWhiteSpace(assignment.Description)
+            ? "No extra instructions were attached to this calendar event."
+            : assignment.Description.Trim();
+
+        return new CanvasFocusItem
+        {
+            Title = assignment.Name,
+            Course = "Canvas calendar",
+            Module = string.IsNullOrWhiteSpace(assignment.Location) ? "Schedule" : assignment.Location,
+            Description = description,
+            DueAt = dueAt,
+            Checklist = BuildChecklistFromDescription(assignment.Description),
+            SubmissionUrl = ResolveCalendarLink(assignment, options)
+        };
+    }
+
+    private static IReadOnlyList<string> BuildChecklistFromDescription(string description)
+    {
+        if (string.IsNullOrWhiteSpace(description))
+        {
+            return Array.Empty<string>();
+        }
+
+        var lines = description
+            .Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim().TrimStart('-', '•').Trim())
+            .Where(line => line.Length > 0)
+            .Take(4)
+            .ToArray();
+
+        return lines.Length > 0 ? lines : Array.Empty<string>();
+    }
+
+    private static DateTime? BuildDueAt(Assignment assignment)
+    {
+        if (!string.IsNullOrWhiteSpace(assignment.Date) && !string.IsNullOrWhiteSpace(assignment.DueTime))
+        {
+            if (DateTime.TryParseExact(
+                    $"{assignment.Date} {assignment.DueTime}",
+                    new[] { "yyyy-MM-dd h:mm tt", "M/d/yyyy h:mm tt", "yyyy-MM-dd HH:mm" },
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeLocal,
+                    out var combined))
+            {
+                return combined;
+            }
+
+            if (DateTime.TryParse($"{assignment.Date} {assignment.DueTime}", out combined))
+            {
+                return combined;
+            }
+        }
+
+        if (DateTime.TryParse(assignment.Date, out var dateOnly))
+        {
+            return dateOnly;
+        }
+
+        return null;
+    }
+
+    private static string ResolveCalendarLink(Assignment assignment, CanvasOptions options)
+    {
+        if (!string.IsNullOrWhiteSpace(assignment.Link))
+        {
+            return assignment.Link;
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.BaseUrl))
+        {
+            return options.BaseUrl.TrimEnd('/') + "/calendar";
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.CalendarFeedUrl))
+        {
+            return options.CalendarFeedUrl;
+        }
+
+        return string.Empty;
+    }
+
+    private void CloseFocus()
+    {
+        isFocusOpen = false;
+        focusedAssignment = null;
+        focusItem = null;
+        focusError = null;
+        noteDraft = string.Empty;
+        noteStatus = null;
+    }
+
+    private static DateTime ParseDate(string? value)
+    {
+        return DateTime.TryParse(value, out var date)
+            ? date.Date
+            : DateTime.Today;
+    }
+
+    private static string BuildDateLabel(string? value)
+    {
+        if (!DateTime.TryParse(value, out var date))
+        {
+            return value ?? "Date TBA";
+        }
+
+        var days = (date.Date - DateTime.Today).Days;
+
+        if (days < 0)
+        {
+            return $"{Math.Abs(days)}d overdue";
+        }
+
+        if (days == 0)
+        {
+            return "Today";
+        }
+
+        if (days == 1)
+        {
+            return "Tomorrow";
+        }
+
+        return date.ToString("ddd, MMM d");
+    }
+
+    private static string GetSourceLabel(AssignmentSource source)
+    {
+        return source switch
+        {
+            AssignmentSource.CanvasCalendar => "Canvas",
+            _ => "Sheet"
+        };
+    }
+
+    private string GetCardClasses(Assignment assignment)
+    {
+        return IsCompleted(assignment) ? "todo-card completed" : "todo-card";
+    }
+
+    private bool IsCompleted(Assignment assignment)
+    {
+        return completedKeys.Contains(BuildAssignmentKey(assignment));
+    }
+
+    private void BuildBoardColumns()
+    {
+        if (assignments is null)
+        {
+            boardColumns = new();
+            return;
+        }
+
+        var today = DateTime.Today;
+
+        var completed = assignments.Where(IsCompleted).ToList();
+        var overdue = assignments.Where(a => !IsCompleted(a) && ParseDate(a.Date) < today).ToList();
+        var todayItems = assignments.Where(a => !IsCompleted(a) && ParseDate(a.Date) == today).ToList();
+        var upcoming = assignments.Where(a => !IsCompleted(a) && ParseDate(a.Date) > today).ToList();
+
+        boardColumns = new List<BoardColumn>
+        {
+            new("🔥 Overdue", "Handle these first", overdue),
+            new("📌 Today", "Due before midnight", todayItems),
+            new("🔮 Upcoming", "Get ahead of later deadlines", upcoming),
+            new("✅ Done", "Nice work!", completed)
+        };
+    }
+
+    private record BoardColumn(string Title, string Message, List<Assignment> Assignments);
+
+    private static class FocusTabs
+    {
+        public const string Details = "details";
+        public const string Notes = "notes";
+    }
+
+    private void SetFocusTab(string tab)
+    {
+        activeFocusTab = tab;
+    }
+
+    private string? ResolveUserId()
+    {
+        var context = HttpContextAccessor.HttpContext;
+        if (context is null)
+        {
+            return null;
+        }
+
+        if (context.Items.TryGetValue(BoardStateDefaults.CookieName, out var item) && item is string fromItem)
+        {
+            return fromItem;
+        }
+
+        if (context.Request.Cookies.TryGetValue(BoardStateDefaults.CookieName, out var fromCookie) && !string.IsNullOrWhiteSpace(fromCookie))
+        {
+            return fromCookie;
+        }
+
+        var fallback = Guid.NewGuid().ToString("N");
+        context.Response.Cookies.Append(BoardStateDefaults.CookieName, fallback, new CookieOptions
+        {
+            Expires = DateTimeOffset.UtcNow.AddYears(1),
+            HttpOnly = false,
+            Secure = context.Request.IsHttps,
+            SameSite = SameSiteMode.Lax
+        });
+        return fallback;
+    }
+
+    private async Task LoadBoardStateAsync()
+    {
+        if (string.IsNullOrWhiteSpace(userStateId))
+        {
+            return;
+        }
+
+        var dto = await BoardStateStore.GetAsync(userStateId) ?? new BoardStateDto();
+        completedKeys = dto.CompletedKeys ?? new();
+        collapsedColumns = dto.CollapsedColumns ?? new();
+        notes = dto.Notes ?? new();
+        isCompactColumns = dto.IsCompactColumns;
+    }
+
+    private async Task PersistBoardStateAsync()
+    {
+        if (string.IsNullOrWhiteSpace(userStateId))
+        {
+            return;
+        }
+
+        var payload = new BoardStateDto
+        {
+            CompletedKeys = completedKeys,
+            CollapsedColumns = collapsedColumns,
+            Notes = notes,
+            IsCompactColumns = isCompactColumns
+        };
+
+        await BoardStateStore.SaveAsync(userStateId, payload);
+    }
+
+    private void LoadNoteDraft(Assignment assignment)
+    {
+        var key = BuildAssignmentKey(assignment);
+        noteDraft = notes.TryGetValue(key, out var existing)
+            ? existing
+            : string.Empty;
+        noteStatus = null;
+    }
+
+    private async Task SaveNoteAsync()
+    {
+        if (focusedAssignment is null)
+        {
+            return;
+        }
+
+        var key = BuildAssignmentKey(focusedAssignment);
+
+        if (string.IsNullOrWhiteSpace(noteDraft))
+        {
+            notes.Remove(key);
+            noteStatus = "Cleared";
+        }
+        else
+        {
+            notes[key] = noteDraft.Trim();
+            noteStatus = "Saved";
+        }
+
+        await PersistBoardStateAsync();
+    }
+
+    private static string BuildAssignmentKey(Assignment assignment)
+    {
+        return $"{assignment.Source}-{assignment.Name}-{assignment.Date}-{assignment.DueTime}";
+    }
+
+    private async Task ScheduleReminderAsync(TimeSpan delay)
+    {
+        reminderBusy = true;
+        reminderStatus = "Preparing reminder...";
+
+        try
+        {
+            var permission = await JS.InvokeAsync<string>("reminders.requestPermission");
+            if (permission != "granted")
+            {
+                reminderStatus = permission == "denied"
+                    ? "Browser blocked notifications."
+                    : "Notifications not supported.";
+                return;
+            }
+
+            var title = focusItem?.Title ?? focusedAssignment?.Name ?? "Assignment";
+            var body = BuildReminderBody();
+            var success = await JS.InvokeAsync<bool>("reminders.scheduleReminder", title, body, delay.TotalMilliseconds);
+
+            reminderStatus = success
+                ? $"Reminder set for {DateTime.Now.Add(delay):h:mm tt}."
+                : "Unable to schedule reminder.";
+        }
+        catch
+        {
+            reminderStatus = "Failed to schedule reminder.";
+        }
+        finally
+        {
+            reminderBusy = false;
+        }
+    }
+
+    private string BuildReminderBody()
+    {
+        if (focusItem is not null && focusItem.DueAt is not null)
+        {
+            return $"Due {focusItem.DueAt:MMM d • h:mm tt}";
+        }
+
+        if (focusedAssignment is not null)
+        {
+            return $"Due {focusedAssignment.Date} {focusedAssignment.DueTime}".Trim();
+        }
+
+        return "Upcoming task";
+    }
+
+    private async Task ToggleCompleteAsync(Assignment assignment)
+    {
+        var key = BuildAssignmentKey(assignment);
+
+        if (!completedKeys.Add(key))
+        {
+            completedKeys.Remove(key);
+        }
+
+        await PersistBoardStateAsync();
+        BuildBoardColumns();
+    }
+
+    private async Task ToggleColumn(string title)
+    {
+        if (!collapsedColumns.Add(title))
+        {
+            collapsedColumns.Remove(title);
+        }
+
+        await PersistBoardStateAsync();
+    }
+
+    private async Task ToggleCompactColumns()
+    {
+        isCompactColumns = !isCompactColumns;
+        await PersistBoardStateAsync();
+    }
+}

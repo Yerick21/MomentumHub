@@ -1,0 +1,21 @@
+# IDE and tooling
+.vs/
+*.suo
+*.user
+*.userosscache
+.idea/
+
+# Build artifacts
+**/bin/
+**/obj/
+*.log
+
+# Local databases and cache
+AssignmentWebApp/App_Data/
+*.db
+*.db-shm
+*.db-wal
+
+# Environment specific configuration
+AssignmentWebApp/appsettings.Development.json
+AssignmentWebApp/appsettings.Local.json
